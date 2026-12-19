@@ -4,7 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'controls.dart';
+import 'depth_picker.dart';
+import 'exposure_strip.dart';
+import 'framing.dart';
+import 'optics.dart';
+import 'ruler.dart';
 import 'meter.dart';
+import 'zoom.dart';
 
 const camera = MethodChannel('filmgo/meter');
 
@@ -20,13 +26,17 @@ class Viewfinder extends StatefulWidget {
 class _ViewfinderState extends State<Viewfinder> {
   final exposure = Exposure();
   final multi = ZoneMeter();
+  final optics = Optics();
   MeterFrame? frame;
+  ZoomRange? lens;
+  double zoom = 1;
   String status = 'starting';
   OverlayMode? overlay;
   bool pro = false, scrolling = false;
   _Capture capture = _Capture.live;
   bool get pending => capture == _Capture.requested;
   bool get frozen => capture == _Capture.frozen;
+  bool get canZoom => lens?.adjustable == true && !pending && !frozen;
   bool get picking => overlay != null && overlay != OverlayMode.menu;
   Offset? target, pendingPoint;
   double? smoothed;
@@ -60,9 +70,18 @@ class _ViewfinderState extends State<Viewfinder> {
   }
 
   Future<void> _receive(MethodCall call) async {
+    if (call.method == 'lens') {
+      setState(() {
+        lens = ZoomRange(call.arguments as Map<Object?, Object?>);
+        zoom = 1;
+      });
+      return;
+    }
     if (call.method == 'status') {
       setState(() {
         frame = null;
+        lens = null;
+        target = null;
         status = call.arguments as String;
         capture = _Capture.live;
         pendingPoint = null;
@@ -83,7 +102,11 @@ class _ViewfinderState extends State<Viewfinder> {
         if (pendingPoint != null) _addPoint(pendingPoint!);
         pendingPoint = null;
       }
-      if (!scrolling && (!picking || overlay == OverlayMode.calibration)) {
+      if (!scrolling &&
+          (!picking ||
+              overlay == OverlayMode.calibration ||
+              overlay == OverlayMode.zoom ||
+              overlay == OverlayMode.framing)) {
         _calculate(smooth: !frozen && smoothed != null);
       }
     });
@@ -105,13 +128,31 @@ class _ViewfinderState extends State<Viewfinder> {
     } else {
       smoothed = smoothed! * .68 + ev * .32;
     }
-    exposure.meter(smoothed!, smooth: smooth);
+    exposure.meter(smoothed!);
+  }
+
+  void _setZoom(double value) {
+    if (value == zoom) return;
+    setState(() {
+      zoom = value;
+      target = null;
+      smoothed = null;
+    });
+    camera.invokeMethod<void>('zoom', zoom);
+  }
+
+  void _dragZoom(double dx) => _setZoom(lens!.drag(zoom, dx, size.width));
+
+  void _focus(Offset? point, {bool freeze = false}) {
+    final sensor = point == null ? null : frame!.sensorPosition(point, size);
+    camera.invokeMethod<void>(freeze ? 'freeze' : 'focus',
+        sensor == null ? null : {'x': sensor.dx, 'y': sensor.dy});
   }
 
   void _freeze([Offset? point]) {
     capture = _Capture.requested;
     pendingPoint = point;
-    camera.invokeMethod<void>('freeze');
+    _focus(point, freeze: true);
   }
 
   void _live() {
@@ -121,6 +162,7 @@ class _ViewfinderState extends State<Viewfinder> {
       capture = _Capture.live;
       pendingPoint = null;
       camera.invokeMethod<void>('resume');
+      if (target != null) _focus(target);
     }
     smoothed = null;
   }
@@ -130,6 +172,7 @@ class _ViewfinderState extends State<Viewfinder> {
       overlay = null;
       if (pro == advanced) return;
       pro = advanced;
+      if (target != null && !frozen && !pending) _focus(null);
       target = null;
       _live();
       _calculate();
@@ -173,6 +216,7 @@ class _ViewfinderState extends State<Viewfinder> {
                     .distance <
                 24;
         target = reset ? null : p;
+        _focus(target);
       }
       _calculate();
     });
@@ -204,10 +248,7 @@ class _ViewfinderState extends State<Viewfinder> {
 
   void _selected(int value) {
     setState(() {
-      if (overlay == OverlayMode.iso) {
-        exposure.iso = filmSpeeds[value];
-        camera.invokeMethod<void>('setIso', exposure.iso);
-      } else if (overlay == OverlayMode.calibration) {
+      if (overlay == OverlayMode.calibration) {
         exposure.calibration = value;
         camera.invokeMethod<void>('setCalibration', value);
       } else {
@@ -220,31 +261,90 @@ class _ViewfinderState extends State<Viewfinder> {
     });
   }
 
-  Widget _control(Control control) => Expanded(
-          child: StopPicker(
-        exposure: exposure,
-        control: control,
-        onTap: () => setState(() => overlay = control == Control.aperture
-            ? OverlayMode.aperture
-            : OverlayMode.shutter),
-        onChange: (value) => setState(() => exposure.choose(control, value)),
-        onDrag: (active) => scrolling = active,
-      ));
+  void _setIso(int index) {
+    setState(() {
+      exposure.iso = filmSpeeds[index];
+      camera.invokeMethod<void>('setIso', exposure.iso);
+      _calculate();
+    });
+  }
+
+  void _closePanel() {
+    setState(() {
+      overlay = null;
+      _calculate();
+    });
+  }
+
+  Widget _panel(OverlayMode mode) {
+    final metering =
+        mode == OverlayMode.iso || mode == OverlayMode.compensation;
+    final child = switch (mode) {
+      OverlayMode.iso => StepRuler(
+          key: ValueKey(mode),
+          count: filmSpeeds.length,
+          index: filmSpeeds.indexOf(exposure.iso),
+          label: (i) => filmSpeeds[i].toString(),
+          onChanged: _setIso,
+          onTap: (i) {
+            _setIso(i);
+            _closePanel();
+          }),
+      OverlayMode.compensation => StepRuler(
+          key: ValueKey(mode),
+          count: 19,
+          index: exposure.compensation + 9,
+          thirds: true,
+          label: (i) => compensationLabel(i - 9),
+          onChanged: (i) => setState(() {
+                exposure.compensation = i - 9;
+                _calculate();
+              })),
+      OverlayMode.zoom => ZoomPicker(
+          lens: lens!,
+          zoom: zoom,
+          onChanged: _setZoom,
+          onDrag: _dragZoom,
+          onClose: _closePanel),
+      OverlayMode.framing =>
+        FramingPicker(optics: optics, onChanged: () => setState(() {})),
+      OverlayMode.depth => DepthPicker(
+          optics: optics, exposure: exposure, onChanged: () => setState(() {})),
+      _ => null,
+    };
+    if (child == null) {
+      return ValuePicker(
+          mode: mode, exposure: exposure, rawEv: smoothed, onSelect: _selected);
+    }
+    return ToolPanel(
+        mode: mode,
+        tabs: metering
+            ? const {OverlayMode.iso: 'ISO', OverlayMode.compensation: '曝光补偿'}
+            : {
+                if (canZoom) OverlayMode.zoom: '焦距',
+                OverlayMode.framing: '取景',
+                OverlayMode.depth: '景深'
+              },
+        onTab: (tab) => setState(() => overlay = tab),
+        close: _closePanel,
+        child: child);
+  }
 
   Widget _readout() {
     if (clipped != 0) return Center(child: Text(clipped < 0 ? '测点过暗' : '测点过亮'));
     if (!exposure.inRange) {
       return Center(child: Text(exposure.total < 0 ? '光线过暗' : '光线过亮'));
     }
-    return Row(children: [
-      _control(Control.aperture),
-      IconButton(
-        tooltip: '等效曝光',
-        icon: const Icon(Icons.swap_horiz, size: 23, color: Colors.white70),
-        onPressed: () => setState(() => overlay = OverlayMode.pairs),
-      ),
-      _control(Control.shutter),
-    ]);
+    return ExposureStrip(
+      exposure: exposure,
+      onChanged: (control, stop) =>
+          setState(() => exposure.choose(control, stop)),
+      onDrag: (dragging) => scrolling = dragging,
+      onSelect: (control) => setState(() => overlay =
+          control == Control.aperture
+              ? OverlayMode.aperture
+              : OverlayMode.shutter),
+    );
   }
 
   Widget _key() {
@@ -346,6 +446,35 @@ class _ViewfinderState extends State<Viewfinder> {
     );
   }
 
+  static const _headerValue = TextStyle(
+    fontSize: 15,
+    fontWeight: FontWeight.w600,
+    color: Colors.black,
+    fontFeatures: [FontFeature.tabularFigures()],
+  );
+
+  Widget _focalLength(ZoomRange lens) {
+    return Semantics(
+      label: '焦距、取景和景深',
+      button: true,
+      child: zoomGesture(
+        context,
+        key: const ValueKey('focal-length'),
+        onDrag: canZoom ? _dragZoom : null,
+        onTap: pending
+            ? null
+            : () => setState(() =>
+                overlay = canZoom ? OverlayMode.zoom : OverlayMode.framing),
+        child: Container(
+          height: 48,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Text(lens.label(zoom), style: _headerValue),
+        ),
+      ),
+    );
+  }
+
   Widget _header() {
     return Padding(
         padding: const EdgeInsets.fromLTRB(20, 6, 15, 0),
@@ -378,39 +507,59 @@ class _ViewfinderState extends State<Viewfinder> {
                                           color: Colors.black)),
                                 ])))))),
             if (!picking)
-              TextButton(
-                  style: TextButton.styleFrom(foregroundColor: Colors.black),
-                  onPressed: () => setState(() => overlay = OverlayMode.iso),
-                  child: Row(children: [
-                    Text('ISO  ${exposure.iso}',
-                        style: const TextStyle(
-                            fontSize: 15, fontWeight: FontWeight.w600)),
-                    const Icon(Icons.keyboard_arrow_down, size: 17),
-                  ])),
+              Flexible(
+                  flex: 2,
+                  child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        if (lens != null) _focalLength(lens!),
+                        TextButton(
+                            style: TextButton.styleFrom(
+                                foregroundColor: Colors.black),
+                            onPressed: () =>
+                                setState(() => overlay = OverlayMode.iso),
+                            child:
+                                Row(mainAxisSize: MainAxisSize.min, children: [
+                              Text('ISO  ${exposure.iso}', style: _headerValue),
+                              if (exposure.compensation != 0)
+                                Padding(
+                                    padding: const EdgeInsets.only(left: 6),
+                                    child: Text(
+                                        compensationLabel(
+                                            exposure.compensation),
+                                        style: _headerValue.copyWith(
+                                            fontSize: 13,
+                                            color: const Color(0xffad221b)))),
+                            ])),
+                      ]))),
           ],
         ));
   }
 
   Widget _view() {
     final f = frame!;
-    final p = target ?? const Offset(.5, .45);
+    final p = pendingPoint ?? target ?? const Offset(.5, .45);
     return Stack(fit: StackFit.expand, children: [
       GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTapUp: _tap,
           child: Stack(fit: StackFit.expand, children: [
-            FittedBox(
-                fit: BoxFit.cover,
-                clipBehavior: Clip.hardEdge,
-                child: SizedBox.fromSize(
-                    size: f.upright,
-                    child: Stack(fit: StackFit.expand, children: [
-                      Texture(textureId: f.texture),
-                      if (f.jpeg != null)
-                        RotatedBox(
-                            quarterTurns: f.turns,
-                            child: Image.memory(f.jpeg!, fit: BoxFit.fill)),
-                    ]))),
+            GuidedPreview(
+                optics: optics,
+                adjusting: overlay == OverlayMode.framing ||
+                    overlay == OverlayMode.depth,
+                child: FittedBox(
+                    fit: BoxFit.cover,
+                    clipBehavior: Clip.hardEdge,
+                    child: SizedBox.fromSize(
+                        size: f.upright,
+                        child: Stack(fit: StackFit.expand, children: [
+                          Texture(textureId: f.texture),
+                          if (f.jpeg != null)
+                            RotatedBox(
+                                quarterTurns: f.turns,
+                                child: Image.memory(f.jpeg!, fit: BoxFit.fill)),
+                        ])))),
             const DecoratedBox(
                 decoration: BoxDecoration(
                     gradient: LinearGradient(
@@ -425,13 +574,23 @@ class _ViewfinderState extends State<Viewfinder> {
               stops: [0, .19, .56, 1],
             ))),
           ])),
-      if (!picking && !pro)
+      if (!picking && (!pro || pendingPoint != null))
         Positioned(
             left: p.dx * size.width - 27,
             top: p.dy * size.height - 27,
-            child: const IgnorePointer(
-                child: CustomPaint(
-                    size: Size.square(54), painter: _FocusPainter()))),
+            child: IgnorePointer(
+                child: TweenAnimationBuilder<double>(
+                    key: ValueKey(p),
+                    tween: Tween(
+                        begin:
+                            target != null || pendingPoint != null ? 1.35 : 1,
+                        end: 1),
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeOut,
+                    builder: (_, scale, child) =>
+                        Transform.scale(scale: scale, child: child),
+                    child: const CustomPaint(
+                        size: Size.square(54), painter: _FocusPainter())))),
       if (!picking && pro)
         for (final point in multi.points) _spot(point),
       SafeArea(
@@ -440,10 +599,7 @@ class _ViewfinderState extends State<Viewfinder> {
         const Spacer(),
         if (!picking) ...[
           SizedBox(
-              height: math.min(120, size.height * .155),
-              child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 9),
-                  child: _readout())),
+              height: math.min(120, size.height * .155), child: _readout()),
           SizedBox(
               height: math.min(115, size.height * .14),
               child: Center(child: _key())),
@@ -508,7 +664,7 @@ class _ViewfinderState extends State<Viewfinder> {
           body: PopScope(
         canPop: overlay == null,
         onPopInvokedWithResult: (popped, result) {
-          if (!popped) setState(() => overlay = null);
+          if (!popped) _closePanel();
         },
         child: Stack(fit: StackFit.expand, children: [
           if (frame == null)
@@ -535,12 +691,7 @@ class _ViewfinderState extends State<Viewfinder> {
                 select: _switch,
                 calibrate: () =>
                     setState(() => overlay = OverlayMode.calibration)),
-          if (picking)
-            ValuePicker(
-                mode: overlay!,
-                exposure: exposure,
-                rawEv: smoothed,
-                onSelect: _selected),
+          if (picking) _panel(overlay!),
         ]),
       )),
     );

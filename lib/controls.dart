@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -15,114 +14,102 @@ const figures = TextStyle(
 String reading(Control control, int index) =>
     control == Control.aperture ? 'ƒ/${apertures[index]}' : shutters[index];
 
-class StopPicker extends StatefulWidget {
-  const StopPicker(
-      {super.key,
-      required this.exposure,
-      required this.control,
-      required this.onChange,
-      required this.onTap,
-      required this.onDrag});
-  final Exposure exposure;
-  final Control control;
-  final ValueChanged<int> onChange;
-  final VoidCallback onTap;
-  final ValueChanged<bool> onDrag;
-
-  @override
-  State<StopPicker> createState() => _StopPickerState();
+enum OverlayMode {
+  menu,
+  iso,
+  compensation,
+  zoom,
+  framing,
+  depth,
+  aperture,
+  shutter,
+  calibration
 }
 
-class _StopPickerState extends State<StopPicker> {
-  double? _position;
-  int get index => widget.exposure.index(widget.control);
-  int get low => widget.exposure.first(widget.control);
-  int get high => widget.exposure.last(widget.control);
-
-  void _move(double delta) {
-    final value = ((_position ?? index.toDouble()) + delta)
-        .clamp(low.toDouble(), high.toDouble());
-    setState(() => _position = value);
-    if (value.round() != index) {
-      HapticFeedback.selectionClick();
-      widget.onChange(value.round());
-    }
-  }
-
-  void _end() {
-    setState(() => _position = null);
-    widget.onDrag(false);
-  }
-
-  Widget _number(int item) {
-    final d = item - (_position ?? index.toDouble());
-    final weight = d.abs().clamp(0.0, 1.0);
-    final text = reading(widget.control, item);
-    final size = text.length > 6
-        ? 35.0
-        : text.length > 5
-            ? 41.0
-            : 50.0;
-    return Transform.translate(
-      offset: Offset(0, 46 * d),
-      child: Opacity(
-        opacity: 1 - weight * .43,
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text(text,
-              style: figures.copyWith(
-                fontSize: size - (size - 19) * weight,
-                letterSpacing: -1.6 + weight,
-              )),
-        ),
-      ),
-    );
-  }
+class ToolPanel extends StatelessWidget {
+  const ToolPanel(
+      {super.key,
+      required this.mode,
+      required this.tabs,
+      required this.onTab,
+      required this.close,
+      required this.child});
+  final OverlayMode mode;
+  final Map<OverlayMode, String> tabs;
+  final ValueChanged<OverlayMode> onTab;
+  final VoidCallback close;
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    final label = widget.control == Control.aperture ? '光圈' : '快门';
-    final active = _position != null;
-    return Semantics(
-      label: label,
-      value: reading(widget.control, index),
-      increasedValue: index == high ? null : reading(widget.control, index + 1),
-      decreasedValue: index == low ? null : reading(widget.control, index - 1),
-      onIncrease: index == high ? null : () => widget.onChange(index + 1),
-      onDecrease: index == low ? null : () => widget.onChange(index - 1),
-      onTap: widget.onTap,
-      excludeSemantics: true,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onTap,
-        onVerticalDragStart: (_) {
-          widget.onDrag(true);
-          setState(() => _position = index.toDouble());
-        },
-        onVerticalDragUpdate: (e) => _move(-e.delta.dy / 48),
-        onVerticalDragEnd: (_) => _end(),
-        onVerticalDragCancel: _end,
-        child: ClipRect(
-          child: Stack(
-              alignment: Alignment.center,
-              fit: StackFit.expand,
-              children: [
-                for (int i = index - 1; i <= index + 1; i++)
-                  if (i == index || (active && i >= low && i <= high))
-                    Center(child: _number(i)),
-                if (active)
-                  const Align(
-                      alignment: Alignment.centerLeft,
-                      child:
-                          CircleAvatar(radius: 2.5, backgroundColor: accent)),
+    final deep = mode == OverlayMode.framing || mode == OverlayMode.depth;
+    return Stack(fit: StackFit.expand, children: [
+      GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: close,
+          child: DecoratedBox(
+              decoration: BoxDecoration(
+                  gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: deep
+                ? const [
+                    Colors.transparent,
+                    Color(0x55050505),
+                    Color(0xe0050505)
+                  ]
+                : const [
+                    Colors.transparent,
+                    Color(0x30050505),
+                    Color(0xaa050505)
+                  ],
+            stops: deep ? const [.46, .59, .82] : const [.5, .67, .98],
+          )))),
+      SafeArea(
+        child: Align(
+          alignment: Alignment.bottomCenter,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 18),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              child,
+              const SizedBox(height: 10),
+              Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                for (final tab in tabs.entries)
+                  Semantics(
+                    selected: tab.key == mode,
+                    button: true,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => onTab(tab.key),
+                      child: SizedBox(
+                          width: 86,
+                          height: 48,
+                          child: Stack(alignment: Alignment.center, children: [
+                            Text(tab.value,
+                                style: TextStyle(
+                                    color: tab.key == mode
+                                        ? Colors.white
+                                        : Colors.white60,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w500)),
+                            if (tab.key == mode)
+                              const Align(
+                                  alignment: Alignment.bottomCenter,
+                                  child: SizedBox(
+                                      width: 14,
+                                      height: 2,
+                                      child: ColoredBox(color: accent))),
+                          ])),
+                    ),
+                  ),
               ]),
+            ]),
+          ),
         ),
       ),
-    );
+    ]);
   }
 }
-
-enum OverlayMode { menu, iso, aperture, shutter, pairs, calibration }
 
 class ValuePicker extends StatefulWidget {
   const ValuePicker(
@@ -142,29 +129,23 @@ class ValuePicker extends StatefulWidget {
 
 class _ValuePickerState extends State<ValuePicker> {
   OverlayMode get mode => widget.mode;
-  bool get pairs => mode == OverlayMode.pairs;
-  bool get iso => mode == OverlayMode.iso;
   bool get calibrating => mode == OverlayMode.calibration;
   Control get control =>
       mode == OverlayMode.shutter ? Control.shutter : Control.aperture;
   int get start => switch (mode) {
-        OverlayMode.iso => 0,
         OverlayMode.calibration => -9,
         _ => widget.exposure.first(control),
       };
   int get end => switch (mode) {
-        OverlayMode.iso => filmSpeeds.length - 1,
         OverlayMode.calibration => 9,
         _ => widget.exposure.last(control),
       };
   int get current => switch (mode) {
-        OverlayMode.iso => filmSpeeds.indexOf(widget.exposure.iso),
         OverlayMode.calibration => widget.exposure.calibration,
         _ => widget.exposure.index(control),
       };
   late final PageController controller = PageController(
       viewportFraction: switch (mode) {
-        OverlayMode.pairs => .20,
         OverlayMode.shutter || OverlayMode.calibration => .24,
         _ => .21,
       },
@@ -194,34 +175,15 @@ class _ValuePickerState extends State<ValuePicker> {
                   letterSpacing: -.6 - emphasis)));
     }
 
-    final Widget child;
-    if (pairs) {
-      child = Row(children: [
-        Expanded(
-            child: Center(child: number(reading(Control.aperture, n), 39))),
-        SizedBox(
-            width: 32,
-            child: emphasis > .5
-                ? const Icon(Icons.swap_horiz,
-                    color: Color(0xffff5046), size: 21)
-                : null),
-        Expanded(
-            child: Center(
-                child: number(
-                    reading(Control.shutter, widget.exposure.total - n), 39))),
-      ]);
-    } else {
-      final text = switch (mode) {
-        OverlayMode.iso => filmSpeeds[n].toString(),
-        OverlayMode.calibration =>
-          '${n > 0 ? '+' : ''}${(n / 3).toStringAsFixed(1)}',
-        _ => reading(control, n),
-      };
-      child = Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 3),
-          child: Center(
-              child: number(text, mode == OverlayMode.shutter ? 36 : 48)));
-    }
+    final text = switch (mode) {
+      OverlayMode.calibration =>
+        '${n > 0 ? '+' : ''}${(n / 3).toStringAsFixed(1)}',
+      _ => reading(control, n),
+    };
+    final child = Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 3),
+        child:
+            Center(child: number(text, mode == OverlayMode.shutter ? 36 : 48)));
     return Opacity(
         opacity: (1.0 - distance * .33).clamp(0.0, 1.0), child: child);
   }
@@ -233,18 +195,15 @@ class _ValuePickerState extends State<ValuePicker> {
           child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () => widget.onSelect(start + position.round()),
-        child: DecoratedBox(
+        child: const DecoratedBox(
             decoration: BoxDecoration(
                 gradient: LinearGradient(
                     begin: Alignment.center,
                     end: Alignment.bottomCenter,
-                    colors: [
-              Colors.transparent,
-              pairs ? Colors.black87 : Colors.black38
-            ]))),
+                    colors: [Colors.transparent, Colors.black38]))),
       )),
       Align(
-        alignment: Alignment(0, pairs ? .88 : .69),
+        alignment: const Alignment(0, .69),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           if (calibrating)
             AnimatedBuilder(
@@ -259,20 +218,17 @@ class _ValuePickerState extends State<ValuePicker> {
                       style: figures.copyWith(
                           fontSize: 15, fontWeight: FontWeight.w500));
                 }),
-          if (iso || mode == OverlayMode.shutter)
-            Text(iso ? 'ISO' : '快门',
-                style: const TextStyle(
+          if (mode == OverlayMode.shutter)
+            const Text('快门',
+                style: TextStyle(
                     letterSpacing: 1.5,
                     fontSize: 14,
                     fontWeight: FontWeight.w500)),
           SizedBox(
-            height: pairs
-                ? math.min(280, MediaQuery.sizeOf(context).height * .36)
-                : 84,
+            height: 84,
             child: PageView.builder(
               key: ValueKey(mode),
               controller: controller,
-              scrollDirection: pairs ? Axis.vertical : Axis.horizontal,
               itemCount: end - start + 1,
               onPageChanged: (_) => HapticFeedback.selectionClick(),
               itemBuilder: (context, i) => GestureDetector(

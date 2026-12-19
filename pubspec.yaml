@@ -1,7 +1,7 @@
 name: filmgo
 description: "FilmGo – reflected-light exposure meter for film photography."
 publish_to: 'none'
-version: 1.0.0+2
+version: 1.0.1+6
 
 environment:
   sdk: ^3.5.4

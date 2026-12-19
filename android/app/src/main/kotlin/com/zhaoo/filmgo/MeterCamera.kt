@@ -31,10 +31,23 @@ class MeterCamera(
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
     private var preview: Surface? = null
-    private lateinit var request: CaptureRequest
+    private lateinit var request: CaptureRequest.Builder
+    private lateinit var lens: CameraLens
+    private var lensReported = false
+    private var revision = 0
+    private var scanning = false
+    private var triggered = false
+    private var freezeRequested = false
+    private val wantStill get() = freezeRequested && !scanning
+    private val focusTimeout = Runnable { finishFocus() }
+    private val follow = Runnable {
+        cameraCall {
+            clearFocus(clearPoint = false)
+            repeatPreview()
+        }
+    }
     private var turns = 0
     private var aperture: Float? = null
-    private var wantStill = false
     private var stopped = false
     @Volatile private var closed = false
 
@@ -114,16 +127,14 @@ class MeterCamera(
         request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
             surfaces.forEach { addTarget(it) }
             set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-            val continuous = CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
-            if (info[Info.CONTROL_AF_AVAILABLE_MODES]?.contains(continuous) == true) {
-                set(CaptureRequest.CONTROL_AF_MODE, continuous)
-            }
-        }.build()
+        }
+        lens = CameraLens(info, request)
+        lens.restore()
         camera.createCaptureSession(surfaces, object : CameraCaptureSession.StateCallback() {
             override fun onConfigured(value: CameraCaptureSession) {
                 if (closed) return value.close()
                 session = value
-                cameraCall { value.setRepeatingRequest(request, callback, worker) }
+                cameraCall { repeatPreview() }
             }
             override fun onConfigureFailed(value: CameraCaptureSession) = fail()
         }, worker)
@@ -133,6 +144,19 @@ class MeterCamera(
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest,
                                         result: TotalCaptureResult) {
             if (closed || stopped) return
+            if (!lensReported) {
+                emit(this@MeterCamera, "lens", lens.describe(result[CaptureResult.LENS_FOCAL_LENGTH]))
+                lensReported = true
+            }
+            val current = request.tag == revision
+            if (current && scanning) {
+                when (result[CaptureResult.CONTROL_AF_STATE]) {
+                    CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED,
+                    CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED -> finishFocus()
+                }
+            }
+            // A pre-focus result can arrive before its YUV buffer. Never pair it with a still.
+            if (freezeRequested && (!current || scanning)) return
             val time = result[CaptureResult.SENSOR_TIMESTAMP] ?: return
             val exposure = result[CaptureResult.SENSOR_EXPOSURE_TIME] ?: return
             val sensitivity = result[CaptureResult.SENSOR_SENSITIVITY] ?: return
@@ -169,7 +193,7 @@ class MeterCamera(
         if (wantStill) {
             session?.stopRepeating()
             stopped = true
-            wantStill = false
+            freezeRequested = false
             samples.clear()
         } else {
             worker.postDelayed(timeout, 4500)
@@ -177,16 +201,85 @@ class MeterCamera(
         emit(this, "frame", frame + reading)
     }
 
-    fun freeze() {
-        worker.post { if (!stopped) wantStill = true }
+    private fun trigger(action: Int) {
+        request.set(CaptureRequest.CONTROL_AF_TRIGGER, action)
+        session?.capture(request.build(), callback, worker)
+        request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+    }
+
+    private fun repeatPreview(startFocus: Boolean = false) {
+        request.setTag(++revision)
+        if (startFocus) {
+            trigger(CaptureRequest.CONTROL_AF_TRIGGER_START)
+            triggered = true
+            scanning = true
+            worker.postDelayed(focusTimeout, 1200)
+        }
+        session?.setRepeatingRequest(request.build(), callback, worker)
+    }
+
+    private fun finishFocus() {
+        scanning = false
+        worker.removeCallbacks(focusTimeout)
+        if (!freezeRequested) worker.postDelayed(follow, 3000)
+    }
+
+    private fun clearFocus(clearPoint: Boolean = true) {
+        worker.removeCallbacks(focusTimeout)
+        worker.removeCallbacks(follow)
+        if (triggered) trigger(CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+        triggered = false
+        scanning = false
+        lens.restore(clearPoint)
+    }
+
+    // A tap in professional mode requests one still after AF settles. Manual hold can
+    // also arrive mid-scan. Fixed-focus cameras proceed directly to the next frame.
+    fun meter(x: Double?, y: Double?, freeze: Boolean) {
+        worker.post {
+            cameraCall {
+                if (stopped || session == null) return@cameraCall
+                freezeRequested = freeze
+                if (freeze) {
+                    worker.removeCallbacks(follow)
+                    readings.clear()
+                }
+                if (x != null && y != null) {
+                    clearFocus()
+                    val stream = reader!!
+                    repeatPreview(lens.focus(x, y, stream.width, stream.height))
+                } else if (!freeze) {
+                    clearFocus()
+                    repeatPreview()
+                }
+            }
+        }
+    }
+
+    @Volatile private var zoom = 1f
+    private val updateZoom = Runnable {
+        cameraCall {
+            if (stopped || freezeRequested || session == null) return@cameraCall
+            clearFocus()
+            lens.zoom(zoom)
+            repeatPreview()
+        }
+    }
+
+    fun setZoom(value: Float) {
+        zoom = value
+        worker.removeCallbacks(updateZoom)
+        worker.post(updateZoom)
     }
 
     fun resume() {
         worker.post {
-            wantStill = false
-            if (stopped) cameraCall {
+            cameraCall {
+                freezeRequested = false
                 stopped = false
-                session?.setRepeatingRequest(request, callback, worker)
+                clearFocus()
+                repeatPreview()
+                worker.removeCallbacks(timeout)
                 worker.postDelayed(timeout, 4500)
             }
         }
@@ -196,6 +289,9 @@ class MeterCamera(
         closed = true
         worker.post {
             worker.removeCallbacks(timeout)
+            worker.removeCallbacks(focusTimeout)
+            worker.removeCallbacks(follow)
+            worker.removeCallbacks(updateZoom)
             session?.close()
             device?.close()
             reader?.close()

@@ -19,17 +19,37 @@ void main() {
   test('EV100 13, ISO 200: f/8 at 1/250. Choosing either control preserves EV',
       () {
     final e = Exposure()..meter(13);
-    expect(apertures[e.aperture], '8');
-    expect(shutters[e.shutter], '1/250');
+    expect(apertures[e.index(Control.aperture)], '8');
+    expect(shutters[e.index(Control.shutter)], '1/250');
     e.choose(Control.aperture, 7);
-    expect(shutters[e.shutter], '1/125');
+    expect(shutters[e.index(Control.shutter)], '1/125');
     e.choose(Control.shutter, 14);
-    expect(apertures[e.aperture], '5.6');
+    expect(apertures[e.index(Control.aperture)], '5.6');
     e.iso = 400;
     e.meter(13);
-    expect(shutters[e.shutter], '1/500');
-    expect(apertures[e.aperture], '8');
+    expect(shutters[e.index(Control.shutter)], '1/500');
+    expect(apertures[e.index(Control.aperture)], '8');
   });
+  test(
+      'Intermediate aperture positions survive metering, ISO changes and clipping',
+      () {
+    final e = Exposure()..meter(13);
+    const between = 1.54;
+    e.choose(Control.aperture, between);
+    expect(e.aperture, between);
+    expect(e.shutter + e.aperture, closeTo(19, 1e-10));
+    e.meter(22);
+    expect(e.aperture, greaterThan(between));
+    e.iso = 100;
+    e.meter(13);
+    expect(e.aperture, closeTo(between, 1e-10));
+    expect(e.shutter, closeTo(18 - between, 1e-10));
+    e.choose(Control.shutter, 6.5);
+    expect(e.shutter, 6.5);
+    e.meter(12);
+    expect(e.shutter, 6.5);
+  });
+
   test('Every selectable pair is in the table and preserves the full-stop sum',
       () {
     final e = Exposure()..iso = 100;
@@ -68,26 +88,57 @@ void main() {
       ..calibration = 3
       ..meter(13);
     expect(e.corrected(13), 14);
-    expect(shutters[e.shutter], '1/500');
+    expect(shutters[e.index(Control.shutter)], '1/500');
     e.iso = 100;
     e.meter(13);
-    expect(shutters[e.shutter], '1/250');
+    expect(shutters[e.index(Control.shutter)], '1/250');
     e.calibration = -1;
     expect(e.corrected(13), closeTo(12.667, .001));
     e.meter(13);
-    expect(shutters[e.shutter], '1/125');
+    expect(shutters[e.index(Control.shutter)], '1/125');
   });
-  test('Live noise at a switching threshold cannot flicker between two stops',
-      () {
-    final e = Exposure()..meter(13);
-    e.meter(13.54, smooth: true);
-    expect(e.total, 19);
-    e.meter(13.65, smooth: true);
-    expect(e.total, 20);
-    e.meter(13.47, smooth: true);
-    expect(e.total, 20);
-    e.meter(13.33, smooth: true);
-    expect(e.total, 19);
+  test('ISO and exposure correction preserve fractional stops at f/8', () {
+    final e = Exposure();
+    for (final iso in [160, 200, 250]) {
+      e.iso = iso;
+      e.meter(13);
+      expect(e.aperture, 6);
+      expect(e.shutter, closeTo(13 + log2(iso / 200), 1e-10));
+    }
+    e.iso = 200;
+    for (int bias = -9; bias <= 9; bias++) {
+      e.compensation = bias;
+      e.meter(13);
+      expect(e.shutter, closeTo(13 - bias / 3, 1e-10));
+      expect(e.corrected(13), 13);
+    }
+    e.compensation = 1;
+    e.calibration = 1;
+    e.meter(13);
+    expect(e.shutter, closeTo(13, 1e-10));
+  });
+  test('Live changes and fractional limits retain priority without jumps', () {
+    final e = Exposure()..meter(13.49);
+    e.choose(Control.shutter, 13);
+    e.meter(13.51);
+    expect(e.aperture, closeTo(6.51, 1e-10));
+    e.meter(-5.75);
+    expect(e.shutter, .25);
+    expect(e.aperture, 0);
+    expect(e.last(Control.shutter), 0);
+    e.meter(25.75);
+    expect(e.aperture, 12);
+    expect(e.shutter, 19.75);
+    expect(e.first(Control.shutter), 20);
+    expect(e.index(Control.shutter), 20);
+    e.meter(13.47);
+    expect(e.shutter, 13);
+    expect(e.aperture, closeTo(6.47, 1e-10));
+    // The upper aperture mark must remain in bounds at fractional EVs.
+    e.iso = 100;
+    e.meter(10.999999999999995);
+    e.choose(Control.shutter, 0);
+    expect(e.aperture, 12);
   });
   test('Shadow on III adds one stop without changing the spread', () {
     final m = ZoneMeter();
@@ -102,7 +153,7 @@ void main() {
     expect(m.ev, 12);
     expect(m.points.map((p) => p.ev - m.ev), [-2, 1, 4]);
     final exposure = Exposure()..meter(m.ev);
-    expect(shutters[exposure.shutter], '1/125');
+    expect(shutters[exposure.index(Control.shutter)], '1/125');
     m.remove(shadow);
     expect(m.anchor, isNull);
     expect(m.ev, 14.5);

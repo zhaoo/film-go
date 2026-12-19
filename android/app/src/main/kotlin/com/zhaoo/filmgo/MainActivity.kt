@@ -36,7 +36,10 @@ class MainActivity : FlutterActivity() {
                 "retry" -> startCamera(true)
                 "settings" -> startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.parse("package:$packageName")))
-                "freeze" -> camera?.freeze()
+                "zoom" -> camera?.setZoom((call.arguments as Number).toFloat())
+                "focus", "freeze" -> camera?.meter(
+                    call.argument<Double>("x"), call.argument<Double>("y"), call.method == "freeze"
+                )
                 "resume" -> camera?.resume()
                 else -> return@setMethodCallHandler result.notImplemented()
             }

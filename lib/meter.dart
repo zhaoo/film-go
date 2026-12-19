@@ -74,48 +74,64 @@ double log2(double x) => math.log(x) / math.ln2;
 
 enum Control { aperture, shutter }
 
-/// Indices are nominal full stops. f/1, 1 s = EV 0, hence the five-position offset.
+/// The origin is f/1 and 1 s, five stops from the slowest shutter.
 class Exposure {
   int iso = 200;
   // A device offset in thirds of a stop applies to EV100, independently of film ISO.
   int calibration = 0;
-  int aperture = 6;
-  int shutter = 13;
+  // Also in thirds. Positive compensation admits more light at the film.
+  int compensation = 0;
+  // Position in stops on the continuous scale. Only the labels use whole stops.
+  double aperture = 6;
+  double get shutter => total - aperture;
   Control _priority = Control.aperture;
-  int _preferred = 6;
-  int total = 19;
+  double _preferred = 6;
+  double total = 19;
+  Control get priority => _priority;
   bool get inRange =>
       total >= 0 && total <= apertures.length + shutters.length - 2;
 
   double corrected(double ev100) => ev100 + calibration / 3;
 
-  void meter(double ev100, {bool smooth = false}) {
-    final nominal = corrected(ev100) + log2(iso / 100);
-    // A small dead band stops a live reading oscillating between adjacent stops.
-    if (smooth && (nominal + 5 - total).abs() <= .6) return;
-    total = nominal.round() + 5;
+  void meter(double ev100) {
+    total = corrected(ev100) + log2(iso / 100) - compensation / 3 + 5;
     if (inRange) _pair();
   }
 
-  int index(Control control) =>
+  double position(Control control) =>
       control == Control.aperture ? aperture : shutter;
-  int first(Control control) => math.max(0,
-      total + 1 - (control == Control.aperture ? shutters : apertures).length);
-  int last(Control control) => math.min(
-      total, (control == Control.aperture ? apertures : shutters).length - 1);
 
-  void choose(Control control, int value) {
-    if (!inRange) return;
+  double _min(Control control) => math.max(
+      0.0,
+      total -
+          ((control == Control.aperture ? shutters : apertures).length - 1));
+  double _max(Control control) => math.min(
+      total, (control == Control.aperture ? apertures : shutters).length - 1.0);
+
+  // Only the printed marks and discrete pickers require integer indices.
+  int first(Control control) => inRange ? _min(control).ceil() : 0;
+  int last(Control control) => inRange
+      ? _max(control).floor()
+      : (control == Control.aperture ? apertures : shutters).length - 1;
+  int index(Control control) =>
+      position(control).round().clamp(first(control), last(control));
+
+  void choose(Control control, num value) {
     _priority = control;
-    _preferred = value.clamp(first(control), last(control));
+    if (!inRange) {
+      // The depth calculator is also usable beyond the meter's limits.
+      _preferred = value.clamp(0, last(control)).toDouble();
+      if (control == Control.aperture) aperture = _preferred;
+      return;
+    }
+    _preferred = value.clamp(_min(control), _max(control)).toDouble();
     _pair();
   }
 
   // An excursion beyond the lens or shutter range shouldn't lose the user's stop.
   void _pair() {
-    final i = _preferred.clamp(first(_priority), last(_priority));
+    final i = _preferred.clamp(_min(_priority), _max(_priority)).toDouble();
     aperture = _priority == Control.aperture ? i : total - i;
-    shutter = total - aperture;
   }
 }
 
