@@ -1,0 +1,23 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="1000" android:viewportHeight="1000">
+    <group android:pivotX="500" android:pivotY="500" android:scaleX="0.68" android:scaleY="0.68">
+        <group android:pivotX="500" android:pivotY="500" android:rotation="0">
+            <path android:fillColor="#090909" android:pathData="M452.0799 351.0000 L611.7579 74.4296 A440 440 0 0 1 914.0036 351.0000 Z" />
+        </group>
+        <group android:pivotX="500" android:pivotY="500" android:rotation="60">
+            <path android:fillColor="#090909" android:pathData="M452.0799 351.0000 L611.7579 74.4296 A440 440 0 0 1 914.0036 351.0000 Z" />
+        </group>
+        <group android:pivotX="500" android:pivotY="500" android:rotation="120">
+            <path android:fillColor="#ED3028" android:pathData="M452.0799 351.0000 L611.7579 74.4296 A440 440 0 0 1 914.0036 351.0000 Z" />
+        </group>
+        <group android:pivotX="500" android:pivotY="500" android:rotation="180">
+            <path android:fillColor="#090909" android:pathData="M452.0799 351.0000 L611.7579 74.4296 A440 440 0 0 1 914.0036 351.0000 Z" />
+        </group>
+        <group android:pivotX="500" android:pivotY="500" android:rotation="240">
+            <path android:fillColor="#090909" android:pathData="M452.0799 351.0000 L611.7579 74.4296 A440 440 0 0 1 914.0036 351.0000 Z" />
+        </group>
+        <group android:pivotX="500" android:pivotY="500" android:rotation="300">
+            <path android:fillColor="#090909" android:pathData="M452.0799 351.0000 L611.7579 74.4296 A440 440 0 0 1 914.0036 351.0000 Z" />
+        </group>
+    </group>
+</vector>
